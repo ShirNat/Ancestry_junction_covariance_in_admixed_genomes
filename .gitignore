@@ -1,0 +1,27 @@
+# Large generated simulation outputs
+**/tree_outputs/*
+!**/tree_outputs/.gitkeep
+
+**/extracted_outputs/*
+!**/extracted_outputs/.gitkeep
+
+# Cluster logs
+**/logs/*
+!**/logs/.gitkeep
+
+# Jupyter
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+
+# Python
+__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
+
+# Temporary/editor files
+*~
+*.swp
+*.tmp

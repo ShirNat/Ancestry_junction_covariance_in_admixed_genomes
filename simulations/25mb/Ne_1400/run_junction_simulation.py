@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+
+import argparse
+import csv
+import subprocess
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import tskit
+
+
+# ============================================================
+# SETTINGS
+# ============================================================
+
+parser = argparse.ArgumentParser(
+    description="Run one junction simulation replicate."
+)
+parser.add_argument(
+    "--rep",
+    required=True,
+    type=int,
+    help="Replicate identifier and SLiM random seed."
+)
+args = parser.parse_args()
+
+rep = args.rep
+pop_size = 1400
+retention_gens = 14000
+haplotypes_per_generation = 2 * pop_size
+
+slim_script = Path("junction_sim_1400.slim")
+output_root = Path("tree_outputs")
+output_root.mkdir(parents=True, exist_ok=True)
+
+run_dir = output_root / f"rep_{rep}"
+run_dir.mkdir(parents=True, exist_ok=True)
+
+
+# ============================================================
+# RUN SLiM
+# ============================================================
+
+cmd = [
+    "slim",
+    "-s", str(rep),
+    "-d", f"REP={rep}",
+    "-d", f"RETENTION_GENS={retention_gens}",
+    "-d", f"OUTDIR='{run_dir.as_posix()}/'",
+    str(slim_script),
+]
+
+print("=" * 75)
+print("PRODUCTION SIMULATION")
+print("=" * 75)
+print("Running:", " ".join(cmd))
+print(f"Replicate: {rep}")
+print(f"Retained generations: {retention_gens:,}")
+print(f"Expected final cycle: {1899 + retention_gens}")
+print(
+    f"Expected retained p2 haplotypes: "
+    f"{haplotypes_per_generation * retention_gens:,}"
+)
+
+start_time = time.perf_counter()
+
+process = subprocess.Popen(
+    cmd,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1
+)
+
+slim_output = []
+
+for line in process.stdout:
+    line = line.rstrip()
+    slim_output.append(line)
+    print(line, flush=True)
+
+    # Estimate remaining runtime from SLiM progress reports.
+    if line.startswith("PROGRESS\t"):
+        fields = {}
+        for item in line.split("\t")[1:]:
+            key, value = item.split("=", 1)
+            fields[key] = int(value)
+
+        completed = fields["retained_gen"]
+        total = fields["total_gens"]
+        elapsed = time.perf_counter() - start_time
+        remaining = total - completed
+        seconds_per_generation = elapsed / completed
+        eta_seconds = remaining * seconds_per_generation
+        estimated_finish = datetime.now() + timedelta(seconds=eta_seconds)
+
+        print(
+            f"\n[CHECKPOINT] {completed:,}/{total:,} generations | "
+            f"{elapsed / 60:.2f} min elapsed | "
+            f"{eta_seconds / 60:.2f} min remaining | "
+            f"ETA {estimated_finish:%Y-%m-%d %H:%M:%S}\n",
+            flush=True
+        )
+
+returncode = process.wait()
+runtime = time.perf_counter() - start_time
+
+if returncode != 0:
+    raise RuntimeError(f"SLiM failed for replicate {rep}")
+
+
+# ============================================================
+# SAVE LOG AND LOAD TREE SEQUENCE
+# ============================================================
+
+slim_log_path = run_dir / "slim_output.log"
+with open(slim_log_path, "w") as handle:
+    handle.write("\n".join(slim_output) + "\n")
+
+tree_path = run_dir / f"final_retention_{retention_gens}.trees"
+
+if not tree_path.exists():
+    raise FileNotFoundError(
+        f"Expected tree file was not created: {tree_path}"
+    )
+
+load_start = time.perf_counter()
+ts = tskit.load(tree_path)
+load_runtime = time.perf_counter() - load_start
+
+size_bytes = tree_path.stat().st_size
+size_mb = size_bytes / 1024**2
+size_gb = size_bytes / 1024**3
+final_cycle = 1899 + retention_gens
+
+
+# ============================================================
+# VALIDATE RETAINED p2 HAPLOTYPES
+# ============================================================
+
+check_start = time.perf_counter()
+
+nodes = ts.tables.nodes
+sample_mask = (nodes.flags & tskit.NODE_IS_SAMPLE) != 0
+retained_p2_nodes = int(
+    np.count_nonzero(sample_mask & (nodes.population == 2))
+)
+
+check_runtime = time.perf_counter() - check_start
+expected_p2_nodes = haplotypes_per_generation * retention_gens
+p2_node_count_matches = retained_p2_nodes == expected_p2_nodes
+
+if not p2_node_count_matches:
+    raise RuntimeError(
+        f"Retained p2 node count mismatch: "
+        f"observed={retained_p2_nodes:,}, "
+        f"expected={expected_p2_nodes:,}"
+    )
+
+
+# ============================================================
+# SAVE SUMMARY
+# ============================================================
+
+row = {
+    "rep": rep,
+    "pop_size": pop_size,
+    "retention_generations": retention_gens,
+    "final_cycle": final_cycle,
+    "slim_runtime_seconds": runtime,
+    "runtime_seconds_per_generation": runtime / retention_gens,
+    "tree_load_seconds": load_runtime,
+    "p2_check_seconds": check_runtime,
+    "tree_size_bytes": size_bytes,
+    "tree_size_mb": size_mb,
+    "tree_size_gb": size_gb,
+    "mb_per_retained_generation": size_mb / retention_gens,
+    "num_individuals": ts.num_individuals,
+    "num_nodes": ts.num_nodes,
+    "num_edges": ts.num_edges,
+    "edges_per_retained_generation": ts.num_edges / retention_gens,
+    "num_samples": ts.num_samples,
+    "retained_p2_haplotype_nodes": retained_p2_nodes,
+    "expected_p2_haplotype_nodes": expected_p2_nodes,
+    "p2_node_count_matches": p2_node_count_matches,
+}
+
+summary_path = run_dir / "simulation_summary.csv"
+
+with open(summary_path, "w", newline="") as handle:
+    writer = csv.DictWriter(handle, fieldnames=list(row.keys()))
+    writer.writeheader()
+    writer.writerow(row)
+
+
+# ============================================================
+# REPORT
+# ============================================================
+
+print("\n" + "=" * 75)
+print("SIMULATION COMPLETE")
+print("=" * 75)
+print(f"Replicate: {rep}")
+print(f"Retained generations: {retention_gens:,}")
+print(f"Final cycle: {final_cycle:,}")
+print(f"SLiM runtime: {runtime / 60:.2f} min")
+print(f"Tree size: {size_mb:,.2f} MB ({size_gb:.3f} GB)")
+print(f"Individuals: {ts.num_individuals:,}")
+print(f"Nodes: {ts.num_nodes:,}")
+print(f"Edges: {ts.num_edges:,}")
+print(f"Samples: {ts.num_samples:,}")
+print(
+    f"Retained p2 haplotypes: {retained_p2_nodes:,} "
+    f"(expected {expected_p2_nodes:,})"
+)
+print(f"MB / retained generation: {size_mb / retention_gens:.3f}")
+print(
+    f"Edges / retained generation: "
+    f"{ts.num_edges / retention_gens:,.1f}"
+)
+print(f"Summary: {summary_path}")

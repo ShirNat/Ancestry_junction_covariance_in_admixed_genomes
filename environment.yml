@@ -1,0 +1,16 @@
+name: junccov
+
+channels:
+  - conda-forge
+  - bioconda
+
+dependencies:
+  - python=3.12
+  - slim=5.2
+  - tskit=0.6.4
+  - numpy
+  - pandas
+  - scipy
+  - matplotlib
+  - seaborn
+  - ipykernel

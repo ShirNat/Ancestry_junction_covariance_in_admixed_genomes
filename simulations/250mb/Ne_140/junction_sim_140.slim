@@ -1,0 +1,143 @@
+initialize() {
+    if (!exists("OUTDIR")) {
+        defineConstant("OUTDIR", "./");
+    }
+
+    if (!exists("REP")) {
+        defineConstant("REP", 1);
+    }
+
+    if (!exists("RETENTION_GENS")) {
+        defineConstant("RETENTION_GENS", 2000);
+    }
+
+    // Simulation parameters
+    defineConstant("pop_size", 140);
+    defineConstant("chrom_len", 25e7);
+    defineConstant("FINAL_CYCLE", 1899 + RETENTION_GENS);
+
+    initializeTreeSeq();
+    initializeMutationRate(0);
+    initializeMutationType("m1", 0.5, "f", 0.0);
+    initializeGenomicElementType("g1", m1, 1.0);
+    initializeGenomicElement(g1, 0, chrom_len - 1);
+    initializeRecombinationRate(1e-8);
+}
+
+
+// Ancestral population
+1 early() {
+    sim.addSubpop("p3", pop_size);
+}
+
+
+// Split source populations
+1000 early() {
+    sim.addSubpop("p0", pop_size);
+    sim.addSubpop("p1", pop_size);
+
+    p0.setMigrationRates(p3, 1.0);
+    p1.setMigrationRates(p3, 1.0);
+
+    p3.setSubpopulationSize(0);
+}
+
+
+// Retain source individuals for ancestry reconstruction
+1899 late() {
+    sim.treeSeqRememberIndividuals(
+        sim.subpopulations.individuals
+    );
+}
+
+
+// Pulse admixture
+1900 early() {
+    sim.addSubpop("p2", pop_size);
+
+    p2.setMigrationRates(
+        c(p0, p1),
+        c(0.5, 0.5)
+    );
+
+    community.rescheduleScriptBlock(
+        s1,
+        start=1900,
+        end=FINAL_CYCLE
+    );
+
+    community.rescheduleScriptBlock(
+        s3,
+        start=1900,
+        end=FINAL_CYCLE
+    );
+
+    community.rescheduleScriptBlock(
+        s2,
+        start=FINAL_CYCLE,
+        end=FINAL_CYCLE
+    );
+
+    catn(
+        "SIMULATION_START\t" +
+        "retention_gens=" + RETENTION_GENS +
+        "\tfinal_cycle=" + FINAL_CYCLE +
+        "\tpop_size=" + pop_size +
+        "\tchrom_len=" + chrom_len
+    );
+}
+
+
+// End pulse
+1901 early() {
+    p2.setMigrationRates(
+        c(p0, p1),
+        c(0, 0)
+    );
+}
+
+
+// Retain every p2 generation
+s1 1900 late() {
+    sim.treeSeqRememberIndividuals(
+        p2.individuals
+    );
+}
+
+
+// Report progress every 100 retained generations
+s3 1900 late() {
+    retainedGen = sim.cycle - 1899;
+
+    if (
+        retainedGen == 1 |
+        retainedGen % 100 == 0 |
+        sim.cycle == FINAL_CYCLE
+    ) {
+        catn(
+            "PROGRESS\t" +
+            "cycle=" + sim.cycle +
+            "\tretained_gen=" + retainedGen +
+            "\ttotal_gens=" + RETENTION_GENS
+        );
+    }
+}
+
+
+// Write final retained tree sequence
+s2 1900 late() {
+    catn(
+        "SIMULATION_COMPLETE\t" +
+        "retention_gens=" + RETENTION_GENS +
+        "\tfinal_cycle=" + sim.cycle
+    );
+
+    sim.treeSeqOutput(
+        OUTDIR +
+        "final_retention_" +
+        RETENTION_GENS +
+        ".trees"
+    );
+
+    sim.simulationFinished();
+}
